@@ -18,6 +18,7 @@ import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.server.iceberg.IcebergCommitPool;
 import io.debezium.server.iceberg.IcebergUtil;
+import io.debezium.server.iceberg.storage.IcebergStorageTableMaintenance;
 import io.debezium.server.iceberg.tableoperator.UnpartitionedAppendWriter;
 import io.debezium.util.Strings;
 import jakarta.enterprise.context.Dependent;
@@ -86,6 +87,7 @@ public class IcebergOffsetBackingStore extends MemoryOffsetBackingStore
   FileFormat format;
   FileWriterFactory<Record> fileWriterFactory;
   OutputFileFactory fileFactory;
+  IcebergStorageTableMaintenance maintenance;
 
   public IcebergOffsetBackingStore() {}
 
@@ -107,6 +109,17 @@ public class IcebergOffsetBackingStore extends MemoryOffsetBackingStore
     LOG.info("Starting IcebergOffsetBackingStore table:{}", tableFullName);
     initializeTable();
     load();
+    maintenance = createMaintenance();
+    maintenance.start();
+  }
+
+  /** Overridden by tests to run maintenance synchronously. */
+  protected IcebergStorageTableMaintenance createMaintenance() {
+    return new IcebergStorageTableMaintenance(offsetTable, tableFullName, storageConfig);
+  }
+
+  Table offsetTable() {
+    return offsetTable;
   }
 
   @Override
@@ -114,6 +127,10 @@ public class IcebergOffsetBackingStore extends MemoryOffsetBackingStore
     if (executor != null) {
       shutdownExecutorServiceQuietly(executor, 30, TimeUnit.SECONDS);
       executor = null;
+    }
+    if (maintenance != null) {
+      maintenance.close();
+      maintenance = null;
     }
     LOG.info("Stopped IcebergOffsetBackingStore table:{}", tableFullName);
   }
@@ -230,27 +247,48 @@ public class IcebergOffsetBackingStore extends MemoryOffsetBackingStore
         LOG.debug("Successfully saved offset data to iceberg table");
       }
 
+      if (maintenance != null) {
+        maintenance.commitHappened();
+      }
+
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
   }
 
+  /**
+   * Reads the stored offset. {@link #save} overwrites the whole table, so a healthy table holds a
+   * single row. If an overwrite only half landed there can be more, in which case the most recently
+   * written one is the offset to resume from — failing here instead would leave the connector
+   * unable to start with no way to recover.
+   */
   private void load() {
     try {
       String dataJsonString = null;
+      OffsetDateTime latestTs = null;
 
       int rowNum = 0;
       try (CloseableIterable<Record> rs = IcebergGenerics.read(offsetTable).build()) {
         for (Record row : rs) {
-          dataJsonString = (String) row.getField("offset_data");
           rowNum++;
+          OffsetDateTime rowTs = (OffsetDateTime) row.getField("record_insert_ts");
+          if (dataJsonString == null
+              || latestTs == null
+              || (rowTs != null && rowTs.isAfter(latestTs))) {
+            dataJsonString = (String) row.getField("offset_data");
+            latestTs = rowTs;
+          }
         }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
       if (rowNum > 1) {
-        throw new DebeziumException(
-            "Failed recover offset data from iceberg, Found multiple offset row!");
+        LOG.warn(
+            "Found {} offset rows in {}, expecting one. Recovering with the most recently written"
+                + " offset ({}).",
+            rowNum,
+            tableFullName,
+            latestTs);
       }
 
       if (dataJsonString != null) {

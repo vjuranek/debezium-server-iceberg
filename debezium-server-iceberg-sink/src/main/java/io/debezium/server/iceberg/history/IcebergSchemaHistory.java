@@ -25,6 +25,7 @@ import io.debezium.relational.history.SchemaHistoryException;
 import io.debezium.relational.history.SchemaHistoryListener;
 import io.debezium.server.iceberg.IcebergCommitPool;
 import io.debezium.server.iceberg.IcebergUtil;
+import io.debezium.server.iceberg.storage.IcebergStorageTableMaintenance;
 import io.debezium.server.iceberg.tableoperator.UnpartitionedAppendWriter;
 import io.debezium.util.FunctionalReadWriteLock;
 import io.debezium.util.Strings;
@@ -84,6 +85,7 @@ public final class IcebergSchemaHistory extends AbstractSchemaHistory {
   FileFormat format;
   FileWriterFactory<Record> fileWriterFactory;
   OutputFileFactory fileFactory;
+  IcebergStorageTableMaintenance maintenance;
 
   @Override
   public void configure(
@@ -125,10 +127,16 @@ public final class IcebergSchemaHistory extends AbstractSchemaHistory {
     format = IcebergUtil.getTableFileFormat(historyTable);
     fileWriterFactory = IcebergUtil.getTableWriterFactory(historyTable);
     fileFactory = IcebergUtil.getTableOutputFileFactory(historyTable, format);
+    maintenance = new IcebergStorageTableMaintenance(historyTable, tableFullName, storageConfig);
+    maintenance.start();
   }
 
   public String getTableFullName() {
     return tableFullName;
+  }
+
+  Table historyTable() {
+    return historyTable;
   }
 
   @Override
@@ -171,6 +179,9 @@ public final class IcebergSchemaHistory extends AbstractSchemaHistory {
               append.commit();
               LOG.trace("Successfully saved history data to Iceberg table");
             }
+            if (maintenance != null) {
+              maintenance.commitHappened();
+            }
           } catch (IOException e) {
             throw new SchemaHistoryException("Failed to store record: " + record, e);
           }
@@ -180,6 +191,10 @@ public final class IcebergSchemaHistory extends AbstractSchemaHistory {
   @Override
   public void stop() {
     running.set(false);
+    if (maintenance != null) {
+      maintenance.close();
+      maintenance = null;
+    }
     super.stop();
   }
 

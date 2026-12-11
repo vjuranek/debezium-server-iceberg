@@ -36,4 +36,14 @@ public final class IcebergCommitPool {
     update.writeManifestsWith(POOL, POOL_SIZE);
     return update;
   }
+
+  /**
+   * The pool itself, for Iceberg operations which are not a {@link SnapshotUpdate} and so cannot go
+   * through {@link #apply}. {@code ExpireSnapshots} is the one in use: it extends {@code
+   * PendingUpdate} instead, and its {@code planWith}/{@code executeDeleteWith} default to {@link
+   * ThreadPools#getWorkerPool()} and a caller-thread executor respectively.
+   */
+  public static ExecutorService pool() {
+    return POOL;
+  }
 }

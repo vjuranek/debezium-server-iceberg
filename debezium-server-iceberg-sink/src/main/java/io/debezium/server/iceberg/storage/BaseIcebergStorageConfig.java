@@ -1,6 +1,7 @@
 package io.debezium.server.iceberg.storage;
 
 import com.google.common.collect.Maps;
+import io.debezium.DebeziumException;
 import io.debezium.config.Configuration;
 import io.debezium.server.iceberg.IcebergUtil;
 import java.util.Map;
@@ -35,6 +36,43 @@ public abstract class BaseIcebergStorageConfig {
   }
 
   public abstract String tableName();
+
+  /**
+   * Whether this storage table expires its own snapshots. Off by default: expiry deletes files, and
+   * catalogs such as Nessie manage garbage collection themselves.
+   */
+  public boolean expireSnapshotsEnabled() {
+    return Boolean.parseBoolean(this.config.getProperty("expire-snapshots-enabled", "false"));
+  }
+
+  /** Number of most recent snapshots kept by each expiry run. */
+  public int expireSnapshotsRetainLast() {
+    return positiveInt("expire-snapshots-retain-last", 10);
+  }
+
+  /** Number of commits between expiry runs. */
+  public int expireSnapshotsIntervalCommits() {
+    return positiveInt("expire-snapshots-interval-commits", 50);
+  }
+
+  private int positiveInt(String name, int defaultValue) {
+    String value = this.config.getProperty(name);
+    if (value == null || value.isBlank()) {
+      return defaultValue;
+    }
+    int parsed;
+    try {
+      parsed = Integer.parseInt(value.strip());
+    } catch (NumberFormatException e) {
+      throw new DebeziumException(
+          String.format("Invalid value '%s' for %s, expecting a positive integer", value, name), e);
+    }
+    if (parsed < 1) {
+      throw new DebeziumException(
+          String.format("Invalid value '%s' for %s, expecting a positive integer", value, name));
+    }
+    return parsed;
+  }
 
   public org.apache.hadoop.conf.Configuration hadoopConfig() {
     final org.apache.hadoop.conf.Configuration hadoopConfig =

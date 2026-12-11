@@ -57,6 +57,13 @@ debezium.source.offset.storage.iceberg.table-name=debezium_offset_storage_table
 debezium.source.schema.history.internal=io.debezium.server.iceberg.history.IcebergSchemaHistory
 debezium.source.schema.history.internal.iceberg.table-name=debezium_database_history_storage_table
 
+# The two tables above are committed to on every offset flush and every DDL, and Iceberg does not
+# expire snapshots by itself, so their metadata grows without bound. Recommended for any long
+# running deployment. Leave this off if your catalog runs its own garbage collection (e.g. Nessie).
+debezium.sink.iceberg.expire-snapshots-enabled=true
+#debezium.sink.iceberg.expire-snapshots-retain-last=10
+#debezium.sink.iceberg.expire-snapshots-interval-commits=50
+
 # postgres source
 debezium.source.connector.class=io.debezium.connector.postgresql.PostgresConnector
 debezium.source.offset.flush.interval.ms=0
